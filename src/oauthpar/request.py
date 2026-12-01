@@ -41,6 +41,8 @@ def normalize_params(params):
     for key, value in items:
         if not isinstance(key, str) or not key:
             raise ValueError("parameter names must be non-empty strings")
+        if key in out:
+            raise ValueError("parameter names must be unique")
         if isinstance(value, bool):
             out[key] = "true" if value else "false"
         elif isinstance(value, int):
@@ -56,11 +58,13 @@ def parse_request_uri(value):
     """Return the opaque identifier carried by a pushed request urn."""
     if not isinstance(value, str) or not value:
         raise ValueError("request uri must be a non-empty string")
-    if not value.lower().startswith(PREFIX.lower()):
+    if not value.startswith(PREFIX):
         raise ValueError("request uri must use the pushed request urn")
     identifier = value[len(PREFIX) :]
-    if not identifier:
-        raise ValueError("request identifier is empty")
+    if not MIN_ID_LENGTH <= len(identifier) <= MAX_ID_LENGTH:
+        raise ValueError("request identifier length is out of range")
+    if any(char not in ID_CHARS for char in identifier):
+        raise ValueError("request identifier has invalid characters")
     return identifier
 
 
@@ -82,7 +86,7 @@ def is_expired(record, now):
     expires_at = record.get("expires_at")
     if isinstance(expires_at, bool) or not isinstance(expires_at, int):
         raise ValueError("record needs an integer expiry")
-    return now > expires_at
+    return now >= expires_at
 
 
 def push_request(params, client, policy, state):
@@ -116,7 +120,7 @@ def push_request(params, client, policy, state):
         return _fail("client")
     if normalized["redirect_uri"] != client.get("redirect_uri"):
         return _fail("redirect")
-    if lifetime <= 0:
+    if lifetime <= 0 or lifetime > max_lifetime:
         return _fail("lifetime")
 
     sequence = state.get("seq", 0)
@@ -165,9 +169,14 @@ def redeem_request(request_uri, client_id, redirect_uri, policy, state):
     record = requests.get(identifier)
     if record is None:
         return _fail("unknown")
-    record["used"] = True
     if is_expired(record, now):
         return _fail("expired")
+    if record.get("client_id") != client_id:
+        return _fail("client")
+    if record.get("redirect_uri") != redirect_uri:
+        return _fail("redirect")
+    if record.get("used") is True:
+        return _fail("used")
     record["used"] = True
     return {
         "ok": True,
@@ -188,6 +197,8 @@ def count_live(state, now):
         raise ValueError("now must be an integer")
     live = 0
     for record in requests.values():
+        if record.get("used") is True or is_expired(record, now):
+            continue
         live += 1
     return live
 
